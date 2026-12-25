@@ -3,7 +3,7 @@
 ## Install
 Open these ports in the cloud firewall or router: TCP 80, 443, 7881 and UDP 7882. Then:
 
-    tar xzf video-demo.tar.gz
+    git clone https://github.com/krishnakp20/video-demo.git
     cd video-demo
     sudo bash setup.sh                    # no domain: uses a free sslip.io name
     sudo bash setup.sh video.example.com  # own domain: point its DNS A record here first
