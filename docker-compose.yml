@@ -1,0 +1,21 @@
+services:
+  app:
+    image: node:22-alpine
+    user: "1000:1000"
+    network_mode: host
+    working_dir: /app
+    command: node server.js
+    env_file: .env
+    volumes: ["./app:/app:ro", "./data:/data"]
+    restart: unless-stopped
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    volumes: ["./livekit.yaml:/etc/livekit.yaml:ro"]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    network_mode: host
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./caddy-data:/data"]
+    restart: unless-stopped

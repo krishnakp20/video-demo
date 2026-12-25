@@ -1,0 +1,6 @@
+# Created by setup.sh on the server: passwords, keys, customer data and recordings
+.env
+livekit.yaml
+Caddyfile
+data/
+caddy-data/

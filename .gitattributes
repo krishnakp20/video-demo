@@ -1,0 +1,2 @@
+# Linux line endings, so setup.sh runs on the server
+* text=auto eol=lf

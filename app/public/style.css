@@ -1,0 +1,24 @@
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#eef1f4;color:#17212b}
+header{background:#12324a;color:#fff;padding:12px 20px;display:flex;gap:24px;align-items:center}
+header b{font-size:18px;margin-right:auto}header a{color:#fff}
+main.a{display:grid;grid-template-columns:340px 1fr;gap:16px;padding:16px;max-width:1400px;margin:auto}
+.card{background:#fff;border:1px solid #d5dce3;border-radius:8px;padding:16px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 10px}label{display:block;font-size:14px;margin:8px 0}
+input:not([type=file]){display:block;width:100%;font:inherit;padding:8px;border:1px solid #9aa8b5;border-radius:6px;margin-top:2px}
+button,.btn{font:inherit;font-weight:600;border:0;border-radius:6px;padding:10px 14px;background:#0b6bcb;color:#fff;cursor:pointer;display:inline-block;text-decoration:none;text-align:center}
+button:disabled{opacity:.5;cursor:default}.red{background:#c0282d}.grey{background:#51606e}.green{background:#11754a}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.stage{position:relative;background:#0c151d;border-radius:8px;overflow:hidden;aspect-ratio:16/9}
+.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage video.me{inset:auto 12px 12px auto;width:22%;height:auto;aspect-ratio:4/3;object-fit:cover;border:2px solid #fff;border-radius:6px;z-index:2}
+.msg{position:absolute;inset:0;display:grid;place-items:center;color:#fff;text-align:center;padding:20px}
+.thumbs{display:grid;grid-template-columns:1fr 1fr;gap:8px}.thumbs img,.thumbs video{width:100%;height:110px;object-fit:cover;border-radius:6px;background:#dde3e8}
+.err{color:#b01e23}table{width:100%;border-collapse:collapse;font-size:14px;background:#fff}th,td{text-align:left;padding:8px;border-bottom:1px solid #d5dce3;vertical-align:top}
+.wide{max-width:1300px;margin:auto;padding:16px;overflow-x:auto}
+body.c{background:#0c151d;color:#fff;min-height:100dvh}
+.join{max-width:420px;margin:auto;padding:12vh 20px;text-align:center}.join button{width:100%;padding:16px;font-size:18px;margin-top:16px}
+body.c .stage{position:fixed;inset:0;border-radius:0;aspect-ratio:auto}body.c .stage video.me{inset:12px 12px auto auto;width:28%}
+.bar{position:fixed;left:0;right:0;bottom:0;padding:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;background:#0c151dcc;z-index:3}
+#note{position:fixed;left:12px;top:12px;max-width:62%;background:#000a;padding:6px 10px;border-radius:6px;z-index:3}#note:empty{display:none}
+@media(max-width:800px){main.a{grid-template-columns:1fr}}

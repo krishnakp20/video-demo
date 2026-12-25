@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent video desk</title><link rel="stylesheet" href="/style.css"><body>
+<header><b>Agent video desk</b><a href="/reports" target="_blank">Reports</a></header>
+<main class="a"><div>
+<form class="card" id="form"><h2>Customer</h2>
+<label>Mobile number<input id="phone" inputmode="tel" required placeholder="10-digit mobile"></label><label>Name<input id="name"></label>
+<label>Lead ID<input id="lead_id"></label><label>Process / campaign<input id="campaign"></label><label>Agent<input id="agent" required></label>
+<div class="row"><button id="start">Start video</button></div><p class="err" id="err" role="alert"></p></form>
+<div class="card" id="linkbox" hidden><h2>Send this link to the customer</h2><input id="url" readonly aria-label="Customer link"><div class="row"><a class="btn green" id="wa" target="_blank" rel="noopener">Send on WhatsApp</a><button class="grey" id="copy">Copy link</button></div></div>
+<div class="card"><h2>Photos and videos from the customer</h2><div class="thumbs" id="files">None yet</div></div></div>
+<div><div class="stage"><div class="msg" id="msg">Fill in the customer details and press Start video</div><video id="them" autoplay playsinline></video><video id="me" class="me" autoplay playsinline muted hidden></video></div>
+<div class="row" id="bar" hidden><button class="grey" id="mic">Mute</button><button class="grey" id="cam">Camera off</button><button id="rec" disabled>Record</button><button class="red" id="end">End call</button><span id="note" style="position:static;background:none;max-width:none" role="status"></span></div></div></main>
+<script src="/livekit.js"></script><script>
+const $=i=>document.getElementById(i),L=LivekitClient,F=['phone','name','lead_id','campaign','agent'],q=new URLSearchParams(location.search);
+F.forEach(k=>$(k).value=q.get(k)||'');let room,call,poll,rec,seen=0,remoteAudio,saving,unsaved,ended=false;
+const api=async(u,o={})=>{const r=await fetch('/api/calls'+u,o),j=await r.json();if(!r.ok)throw Error(j.error);return j};
+$('form').onsubmit=async e=>{e.preventDefault();$('start').disabled=true;$('err').textContent='';let made;try{
+ made=await api('',{method:'POST',body:JSON.stringify(Object.fromEntries(F.map(k=>[k,$(k).value])))});
+ room=new L.Room({adaptiveStream:true,dynacast:true,videoCaptureDefaults:{resolution:L.VideoPresets.h720.resolution}});
+ room.on('trackSubscribed',t=>{if(t.kind==='video'){t.attach($('them'));$('msg').hidden=true;$('rec').disabled=false}else{remoteAudio=t.mediaStreamTrack;document.body.append(t.attach());rec&&rec.addAudio(remoteAudio)}})
+ .on('trackUnsubscribed',t=>t.detach().forEach(x=>x!==$('them')&&x.remove()))
+ .on('participantDisconnected',()=>{$('msg').hidden=false;$('msg').textContent='The customer left. They can open the same link again, or you can end the call.'})
+ .on('reconnecting',()=>$('note').textContent='Weak network, reconnecting…').on('reconnected',()=>$('note').textContent='');
+ await room.connect(location.origin.replace('http','ws'),made.token);await room.localParticipant.enableCameraAndMicrophone();
+ call=made;room.localParticipant.getTrackPublication('camera').track.attach($('me'));$('me').hidden=false;$('bar').hidden=false;$('linkbox').hidden=false;$('url').value=call.url;
+ let n=$('phone').value.replace(/\D/g,'').replace(/^0+/,'');if(n.length===10)n='91'+n;
+ $('wa').href='https://wa.me/'+n+'?text='+encodeURIComponent('Please tap this link to join the video call with our support agent: '+call.url);
+ $('msg').textContent='Waiting for the customer to open the link…';poll=setInterval(files,3000);
+}catch(e){room&&room.disconnect();made&&api('/'+made.id+'/end',{method:'POST'}).catch(()=>{});$('start').disabled=false;$('err').textContent=e.name==='NotAllowedError'?'Allow the camera and microphone in the browser, then try again.':e.name==='NotFoundError'?'No camera or microphone was found on this computer.':e.message}};
+async function files(){try{const c=await api('/'+call.id),f=c.files.filter(x=>x.kind==='customer');if(f.length===seen)return;if(!seen)$('files').textContent='';
+ for(const x of f.slice(seen)){const u='/files/'+call.id+'/'+x.name,img=/\.(jpg|png|webp|gif|heic)$/.test(x.name),a=document.createElement('a'),m=document.createElement(img?'img':'video');a.href=u;a.target='_blank';m.src=u;if(img)m.alt='Photo from customer';a.append(m);$('files').append(a)}seen=f.length}catch{}}
+$('copy').onclick=async()=>{await navigator.clipboard.writeText($('url').value);$('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy link',2000)};
+$('mic').onclick=async()=>{const on=room.localParticipant.isMicrophoneEnabled;await room.localParticipant.setMicrophoneEnabled(!on);$('mic').textContent=on?'Unmute':'Mute'};
+$('cam').onclick=async()=>{const on=room.localParticipant.isCameraEnabled;await room.localParticipant.setCameraEnabled(!on);$('cam').textContent=on?'Camera on':'Camera off'};
+// Demo recording: both videos side by side plus both voices, made in the agent's browser
+function startRec(){const c=document.createElement('canvas');c.width=1280;c.height=480;const g=c.getContext('2d'),ac=new AudioContext(),out=ac.createMediaStreamDestination();
+ const add=t=>t&&ac.createMediaStreamSource(new MediaStream([t])).connect(out);add(room.localParticipant.getTrackPublication('microphone')?.track.mediaStreamTrack);add(remoteAudio);
+ const draw=(v,x)=>{if(!v.videoWidth)return;const s=Math.min(640/v.videoWidth,480/v.videoHeight),w=v.videoWidth*s,h=v.videoHeight*s;g.drawImage(v,x+(640-w)/2,(480-h)/2,w,h)};
+ const timer=setInterval(()=>{g.fillStyle='#000';g.fillRect(0,0,1280,480);draw($('them'),0);draw($('me'),640)},1000/15);
+ const st=c.captureStream(15);st.addTrack(out.stream.getAudioTracks()[0]);const type=['video/webm;codecs=vp8,opus','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
+ const mr=new MediaRecorder(st,{mimeType:type,videoBitsPerSecond:1e6}),parts=[];mr.ondataavailable=e=>e.data.size&&parts.push(e.data);mr.start(1000);
+ return{addAudio:add,stop:()=>new Promise(ok=>{const id=call.id,fin=()=>{clearInterval(timer);ac.close();ok({id,blob:new Blob(parts),type:type.split(';')[0]})};if(mr.state==='inactive')fin();else{mr.onstop=fin;mr.stop()}})}}
+// An unsaved recording is kept in "unsaved" until its upload succeeds, so the agent can retry
+async function saveRec(){$('rec').disabled=true;$('note').textContent='Saving recording…';let label='Record';try{if(rec){const r=rec;rec=null;unsaved=await r.stop()}
+ await api('/'+unsaved.id+'/recording',{method:'POST',body:unsaved.blob,headers:{'Content-Type':unsaved.type}});unsaved=null;$('note').textContent='Recording saved'}catch(e){label='Retry save';$('note').textContent='Recording was not saved: '+e.message}$('rec').textContent=label;$('rec').className='';$('rec').disabled=false}
+const stopRec=()=>saving??=saveRec().finally(()=>saving=null);
+const leave=()=>{call=unsaved=null;location.href='/agent?agent='+encodeURIComponent($('agent').value)+'&campaign='+encodeURIComponent($('campaign').value)};
+async function finishUp(){$('end').disabled=true;if(rec||unsaved||saving)await stopRec();if(!unsaved)return leave();$('end').textContent='Leave without saving';$('end').disabled=false}
+$('rec').onclick=()=>{if(ended)return finishUp();if(rec||unsaved||saving)return stopRec();rec=startRec();$('rec').textContent='Stop recording';$('rec').className='red';$('note').textContent='Recording'};
+$('end').onclick=async()=>{if(ended)return leave();ended=true;$('end').disabled=$('mic').disabled=$('cam').disabled=$('rec').disabled=true;if(rec||unsaved||saving)stopRec();clearInterval(poll);const id=call.id;await room.disconnect();try{await api('/'+id+'/end',{method:'POST'})}catch{}call=null;finishUp()};
+addEventListener('beforeunload',e=>{if(call||saving||unsaved)e.preventDefault()});addEventListener('pagehide',()=>{if(call)navigator.sendBeacon('/api/calls/'+call.id+'/end')});
+</script></body></html>
