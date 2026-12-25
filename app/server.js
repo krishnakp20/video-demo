@@ -2,12 +2,17 @@
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { pipeline } = require('stream'), { Transform } = require('stream');
 const env = process.env;
-for (const k of ['AGENT_PASSWORD', 'LIVEKIT_KEY', 'LIVEKIT_SECRET', 'PUBLIC_URL'])
+for (const k of ['ADMIN_PASSWORD', 'LIVEKIT_KEY', 'LIVEKIT_SECRET', 'PUBLIC_URL'])
   if (!env[k]) { console.error('Missing setting: ' + k); process.exit(1); }
+process.umask(0o077); // recordings and customer details: readable by this app only
 const PORT = +(env.PORT || 3000), DATA = env.DATA_DIR || '/data', PUB = path.join(__dirname, 'public');
 const LINK_HOURS = 2, KEEP_DAYS = +(env.KEEP_DAYS || 90);
+const AGENT_AWAY = +(env.AGENT_AWAY_MINUTES || 5) * 60e3; // how long a dropped agent can take to rejoin
+const ORIGIN = new URL(env.PUBLIC_URL).origin;
 const DB = path.join(DATA, 'calls.json'), FILES = path.join(DATA, 'files');
 fs.mkdirSync(FILES, { recursive: true });
+const lk = require('./livekit')({ key: env.LIVEKIT_KEY, secret: env.LIVEKIT_SECRET, url: env.LIVEKIT_URL || 'http://127.0.0.1:7880' });
+const auth = require('./auth')({ file: path.join(DATA, 'users.json'), adminPassword: env.ADMIN_PASSWORD, secret: env.LIVEKIT_SECRET });
 let calls = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : {};
 const save = () => { fs.writeFileSync(DB + '.tmp', JSON.stringify(calls, null, 1)); fs.renameSync(DB + '.tmp', DB); };
 
@@ -20,23 +25,53 @@ function cleanup() { // delete recordings and uploads after KEEP_DAYS; the repor
 }
 cleanup(); setInterval(cleanup, 36e5);
 
-const b64 = o => Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)).toString('base64url');
-function token(room, identity, name) {
-  const now = Math.floor(Date.now() / 1000);
-  const t = b64({ alg: 'HS256', typ: 'JWT' }) + '.' + b64({ iss: env.LIVEKIT_KEY, sub: identity, name, nbf: now - 10,
-    exp: now + LINK_HOURS * 3600, video: { room, roomJoin: true, canPublish: true, canSubscribe: true } });
-  return t + '.' + crypto.createHmac('sha256', env.LIVEKIT_SECRET).update(t).digest('base64url');
+// ---- who is connected, and for how long both sides were ----
+// LiveKit reports joins and leaves (webhooks); sweep() checks again in case a report was missed.
+function presence(c, who, sid, on) {
+  const p = c.online ??= {};
+  if (on) p[who] = sid; else if (p[who] === sid) delete p[who]; else return; // a late "left" from an older connection
+  const now = Date.now();
+  if (who === 'agent') c.agentSeen = now;
+  if (who === 'customer' && on && !c.joined) c.joined = now;
+  if (p.agent && p.customer) c.both ??= now; else settle(c, now);
 }
-const hash = s => crypto.createHash('sha256').update(s).digest();
-const WANT = hash('agent:' + env.AGENT_PASSWORD);
-const isAgent = req => { const h = req.headers.authorization || '';
-  return h.startsWith('Basic ') && crypto.timingSafeEqual(hash(Buffer.from(h.slice(6), 'base64').toString()), WANT); };
+function settle(c, now) { if (c.both) { c.talk = (c.talk || 0) + now - c.both; c.both = null; } }
+function finish(c, by) {
+  if (c.ended) return;
+  const now = Date.now(); settle(c, now); c.online = {}; c.ended = now; c.endedBy = by; c.open = true; save(); closeRoom(c);
+}
+// Removes everyone and makes old links and tokens useless. sweep() retries if LiveKit was not reachable.
+const closeRoom = c => lk.close(c.id).then(() => { c.open = false; save(); }).catch(e => console.error(e.message));
+async function sweep() {
+  for (const c of Object.values(calls)) try {
+    if (c.ended) { if (c.open) await closeRoom(c); continue; }
+    const before = JSON.stringify(c.online || {}), people = await lk.people(c.id).catch(() => null);
+    if (c.ended) continue;
+    if (people && JSON.stringify(c.online || {}) === before) for (const who of ['agent', 'customer']) {
+      const now = people.find(p => p.identity === who), was = c.online?.[who];
+      if (now && now.sid !== was) presence(c, who, now.sid, true); else if (!now && was) presence(c, who, was, false);
+    }
+    const quiet = Date.now() - (c.agentSeen || c.created);
+    if (!c.online?.agent && quiet > AGENT_AWAY) finish(c, 'agent away');
+    else if (!c.both && Date.now() - c.created > LINK_HOURS * 36e5) finish(c, 'expired');
+    else if (JSON.stringify(c.online || {}) !== before) save();
+  } catch (e) { console.error(e); }
+}
+let sweeping = false;
+setInterval(() => { if (!sweeping) { sweeping = true; sweep().finally(() => sweeping = false); } }, +(env.SWEEP_SECONDS || 30) * 1000);
+
+// Makes sure the room exists (LiveKit forgets rooms when it restarts), then returns a token for it
+async function admit(c, who, name) {
+  try { await lk.open(c.id, LINK_HOURS * 3600); } catch (e) { console.error(e.message); throw fail(503, 'The video service is not ready. Please try again.'); }
+  if (c.ended) { closeRoom(c); throw fail(410, 'This call has ended.'); }
+  return lk.join(c.id, who, name);
+}
 
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic',
   'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/3gpp': '3gp' };
 const EXT = Object.fromEntries(Object.entries(TYPES).map(([a, b]) => [b, a]));
-const send = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-const page = (res, f) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); fs.createReadStream(path.join(PUB, f)).pipe(res); };
+const send = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+const page = (res, f) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); fs.createReadStream(path.join(PUB, f)).pipe(res); };
 const fail = (code, msg) => Object.assign(new Error(msg), { code });
 async function json(req) {
   let s = ''; for await (const d of req) { s += d; if (s.length > 1e4) throw fail(413, 'Too large'); }
@@ -77,48 +112,88 @@ function serveFile(req, res, file, type) {
   if (size) pipeline(fs.createReadStream(file, { start: s, end: e }), res, () => {}); else res.end();
 }
 const clean = v => String(v ?? '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 80);
-const finish = c => { if (!c.ended) { c.ended = Date.now(); save(); } };
+const PAGES = { '/agent': 'agent.html', '/reports': 'reports.html' };
+const body = async req => { const a = []; let n = 0; for await (const d of req) { n += d.length; if (n > 1e6) throw fail(413, 'Too large'); a.push(d); } return Buffer.concat(a); };
+// What the browser may see: no internal connection ids
+const view = c => ({ id: c.id, created: c.created, agent: c.agent, campaign: c.campaign, lead_id: c.lead_id, name: c.name, phone: c.phone, joined: c.joined, ended: c.ended,
+  endedBy: c.endedBy, files: c.files, live: !!c.both, agentOnline: !!c.online?.agent,
+  // calls made before talk time was tracked only have start and end
+  talk: c.user === undefined ? (c.joined && c.ended ? c.ended - c.joined : 0) : (c.talk || 0) + (c.both ? Date.now() - c.both : 0) });
 
 // Node's default limit is 5 minutes per request, too short for a long recording on a slow connection
 http.createServer({ requestTimeout: 2 * 36e5 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer');
   try {
     const p = new URL(req.url, 'http://x').pathname, post = req.method === 'POST'; let m;
-    if (post && req.headers.origin && req.headers.origin !== new URL(env.PUBLIC_URL).origin) throw fail(403, 'Wrong origin');
+    if (post && p === '/hook') { // from LiveKit
+      const e = lk.webhook(req.headers.authorization, await body(req)); if (!e) throw fail(401, 'Bad signature');
+      const c = calls[e.room?.name], who = e.participant?.identity;
+      if (c && !c.ended && ['agent', 'customer'].includes(who) && ['participant_joined', 'participant_left'].includes(e.event)) { presence(c, who, e.participant.sid, e.event === 'participant_joined'); save(); }
+      return send(res, 200, { ok: true });
+    }
+    if (post && req.headers.origin !== ORIGIN) throw fail(403, 'Wrong origin');
     if (p === '/health') return send(res, 200, { ok: true });
     if (p === '/livekit.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return fs.createReadStream(path.join(PUB, 'livekit-client.umd.js')).pipe(res); }
     if (p === '/style.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); return fs.createReadStream(path.join(PUB, 'style.css')).pipe(res); }
+    if (p === '/common.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return fs.createReadStream(path.join(PUB, 'common.js')).pipe(res); }
 
     // customer side: the long random call id in the link is the key
     if (/^\/j\/[\w-]{22}$/.test(p)) return page(res, 'customer.html');
-    if (post && (m = /^\/api\/j\/([\w-]{22})\/(token|joined|upload)$/.exec(p))) {
+    if (post && (m = /^\/api\/j\/([\w-]{22})\/(token|upload)$/.exec(p))) {
       const c = calls[m[1]];
-      if (!c || c.ended || Date.now() - c.created > LINK_HOURS * 36e5) throw fail(410, 'This link has ended. Please ask for a new one.');
-      if (m[2] === 'token') return send(res, 200, { token: token(c.id, 'customer', c.name || 'Customer') });
-      if (m[2] === 'joined') { if (!c.joined) { c.joined = Date.now(); save(); } return send(res, 200, { ok: true }); }
+      if (!c || c.ended || (!c.both && Date.now() - c.created > LINK_HOURS * 36e5)) throw fail(410, 'This link has ended. Please ask for a new one.');
+      if (m[2] === 'token') return send(res, 200, { token: await admit(c, 'customer', c.name || 'Customer') });
       return send(res, 200, await store(req, c, 'customer', 50));
     }
 
-    // everything below needs the agent password
-    if (!isAgent(req)) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Agent login"' }); return res.end('Agent login needed'); }
-    if (p === '/') { res.writeHead(302, { Location: '/agent' }); return res.end(); }
-    if (p === '/agent') return page(res, 'agent.html');
-    if (p === '/reports') return page(res, 'reports.html');
-    if (p === '/api/calls' && !post) return send(res, 200, Object.values(calls).sort((a, b) => b.created - a.created).slice(0, 500));
-    if (p === '/api/calls') {
-      const b = await json(req), id = crypto.randomBytes(16).toString('base64url');
-      calls[id] = { id, created: Date.now(), joined: null, ended: null, files: [] };
-      for (const k of ['agent', 'campaign', 'lead_id', 'name', 'phone']) calls[id][k] = clean(b[k]);
-      save(); return send(res, 200, { id, url: env.PUBLIC_URL + '/j/' + id, token: token(id, 'agent', calls[id].agent || 'Agent') });
+    if (post && p === '/login') {
+      const b = await json(req), ip = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+      res.setHeader('Set-Cookie', auth.cookie(await auth.login(b.user, b.password, ip))); return send(res, 200, { ok: true });
     }
-    if (m = /^\/api\/calls\/([\w-]{22})(?:\/(end|recording))?$/.exec(p)) {
-      const c = calls[m[1]]; if (!c) throw fail(404, 'Call not found');
-      if (!m[2]) return send(res, 200, c);
-      if (post && m[2] === 'end') { finish(c); return send(res, 200, c); }
+    if (post && p === '/logout') { res.setHeader('Set-Cookie', auth.clearCookie()); return send(res, 200, { ok: true }); }
+
+    // everything below needs a login. The login page keeps the address, so customer details from ViciBox are not lost.
+    const me = auth.current(req), boss = me?.role === 'supervisor';
+    if (!me) { if (!post && (PAGES[p] || p === '/' || p === '/users')) return page(res, 'login.html'); throw fail(401, 'Please log in again'); }
+    if (p === '/') { res.writeHead(302, { Location: '/agent' }); return res.end(); }
+    if (PAGES[p]) { res.setHeader('Set-Cookie', auth.cookie(me.name)); return page(res, PAGES[p]); }
+    if (p === '/api/me') return send(res, 200, me);
+    if (p === '/users' || p === '/api/users') {
+      if (!boss) throw fail(403, 'Only supervisors can manage users');
+      if (p === '/users') return page(res, 'users.html');
+      if (post) await auth.set(await json(req));
+      return send(res, 200, auth.list());
+    }
+
+    // agents see their own calls, supervisors see all
+    const mine = c => boss || c.user === me.name;
+    if (p === '/api/calls' && !post) {
+      const q = new URL(req.url, 'http://x').searchParams, from = +(q.get('from') || 0), to = +(q.get('to') || Infinity);
+      return send(res, 200, Object.values(calls).filter(c => mine(c) && c.created >= from && c.created < to).sort((a, b) => b.created - a.created).map(view));
+    }
+    if (p === '/api/open') return send(res, 200, Object.values(calls).filter(c => c.user === me.name && !c.ended).map(view));
+    if (p === '/api/calls') {
+      const b = await json(req), open = Object.values(calls).filter(c => c.user === me.name && !c.ended);
+      if (open.some(c => c.online?.agent)) throw fail(409, 'You are already in a video call. End it first.');
+      const id = crypto.randomBytes(16).toString('base64url'), c = { id, created: Date.now(), joined: null, ended: null, files: [], user: me.name, agent: me.name, talk: 0 };
+      for (const k of ['campaign', 'lead_id', 'name', 'phone']) c[k] = clean(b[k]);
+      const token = await admit(c, 'agent', me.name);
+      open.forEach(o => finish(o, 'new call')); calls[id] = c; save();
+      return send(res, 200, { id, url: ORIGIN + '/j/' + id, token });
+    }
+    if (m = /^\/api\/calls\/([\w-]{22})(?:\/(end|recording|token))?$/.exec(p)) {
+      const c = calls[m[1]]; if (!c || !mine(c)) throw fail(404, 'Call not found');
+      if (!m[2]) return send(res, 200, view(c));
+      if (post && m[2] === 'end') { finish(c, me.name); return send(res, 200, view(c)); }
+      if (post && c.user !== me.name) throw fail(403, 'This is another agent\'s call');
+      if (post && m[2] === 'token') {
+        if (c.ended) throw fail(410, 'This call has ended.');
+        return send(res, 200, { id: c.id, url: ORIGIN + '/j/' + c.id, token: await admit(c, 'agent', me.name) });
+      }
       if (post) return send(res, 200, await store(req, c, 'recording', 2048));
     }
     if (m = /^\/files\/([\w-]{22})\/([\w.-]+)$/.exec(p)) {
-      const f = calls[m[1]]?.files.find(x => x.name === m[2]); if (!f) throw fail(404, 'File not found');
+      const c = calls[m[1]], f = c && mine(c) && c.files.find(x => x.name === m[2]); if (!f) throw fail(404, 'File not found');
       return serveFile(req, res, path.join(FILES, m[1], f.name), EXT[f.name.split('.').pop()]);
     }
     throw fail(404, 'Not found');

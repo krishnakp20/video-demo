@@ -22,3 +22,7 @@ body.c .stage{position:fixed;inset:0;border-radius:0;aspect-ratio:auto}body.c .s
 .bar{position:fixed;left:0;right:0;bottom:0;padding:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;background:#0c151dcc;z-index:3}
 #note{position:fixed;left:12px;top:12px;max-width:62%;background:#000a;padding:6px 10px;border-radius:6px;z-index:3}#note:empty{display:none}
 @media(max-width:800px){main.a{grid-template-columns:1fr}}
+select{display:block;width:100%;font:inherit;padding:8px;border:1px solid #9aa8b5;border-radius:6px;margin-top:2px;background:#fff}
+.login{max-width:360px;margin:12vh auto}.login h1{font-size:22px;margin:0 0 12px}
+header button{padding:6px 10px;font-size:14px}.dates{align-items:end}.dates label{margin:0}
+.join button.grey{padding:12px;font-size:16px;margin-top:10px}

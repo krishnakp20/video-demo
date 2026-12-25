@@ -1,28 +1,40 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Video support call</title><link rel="stylesheet" href="/style.css"><body class="c">
 <div class="join" id="join"><h1>Video support call</h1><p>Our support agent is waiting. Your phone will ask to use the camera and microphone. Please tap <b>Allow</b>.</p>
-<p>This call may be recorded for service quality. By joining, you agree to this.</p><button id="go">Join video call</button><p id="err" role="alert"></p></div>
+<p>This call may be recorded for service quality. By joining, you agree to this.</p><button id="go">Join video call</button><button class="grey" id="voice">Join with voice only</button><p id="err" role="alert"></p></div>
 <div id="call" hidden><div class="stage"><div class="msg" id="msg">Connecting to the agent…</div><video id="them" autoplay playsinline></video><video id="me" class="me" autoplay playsinline muted></video></div>
 <div id="note" role="status"></div>
 <div class="bar"><button class="grey" id="mic">Mute</button><button class="grey" id="cam">Switch camera</button><button class="green" id="pick">Send photo / video</button><button class="red" id="end">End</button></div>
 <input type="file" id="file" accept="image/*,video/*" hidden></div>
 <script src="/livekit.js"></script><script>
-const $=i=>document.getElementById(i),L=LivekitClient,id=location.pathname.split('/').pop();let room,face='user',over=false;
-const api=async(a,o={})=>{const r=await fetch('/api/j/'+id+'/'+a,{method:'POST',...o}),j=await r.json();if(!r.ok)throw Error(j.error);return j};
-function done(t){if(over)return;over=true;room&&room.disconnect();$('call').hidden=true;$('join').hidden=false;$('join').innerHTML='<h1></h1><p>You can close this page.</p>';$('join').firstChild.textContent=t}
-$('go').onclick=async()=>{$('go').disabled=true;$('err').textContent='';try{
- const {token}=await api('token');const r=room=new L.Room({adaptiveStream:true,dynacast:true,videoCaptureDefaults:{resolution:L.VideoPresets.h720.resolution,facingMode:face}});
- room.on('trackSubscribed',t=>{if(t.kind==='video'){t.attach($('them'));$('msg').hidden=true}else document.body.append(t.attach())})
- .on('trackUnsubscribed',t=>t.detach().forEach(e=>e!==$('them')&&e.remove()))
- .on('participantDisconnected',()=>room===r&&done('The call has ended'))
+const $=i=>document.getElementById(i),L=LivekitClient,id=location.pathname.split('/').pop();let room,tracks=[],face='user',over=false,video;
+const api=async(a,o={})=>{const r=await fetch('/api/j/'+id+'/'+a,{method:'POST',...o}),j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(Error(j.error||'Something went wrong. Please try again.'),{ended:r.status===410});return j};
+function leave(){const r=room;room=null;video=null;tracks.forEach(t=>t.stop());tracks=[];r&&r.disconnect();$('call').hidden=true;$('join').hidden=false;$('go').disabled=$('voice').disabled=false}
+function done(t){if(over)return;over=true;leave();$('join').innerHTML='<h1></h1><p>You can close this page.</p>';$('join').firstChild.textContent=t}
+const explain=e=>({NotAllowedError:'Camera or microphone is blocked. Allow it in your browser settings, then try again. If only the camera is blocked, you can join with voice only.',
+ NotFoundError:'No microphone was found on this device. Please open this link on a phone.',NotReadableError:'Your camera or microphone is being used by another app. Close that app, then try again.'})[e.name]||e.message;
+// Camera and microphone, or the microphone alone if this device has no working camera
+async function media(voice){if(!voice)try{return await L.createLocalTracks({audio:true,video:{resolution:L.VideoPresets.h720.resolution,facingMode:face}})}catch(e){if(e.name==='NotAllowedError')throw e}
+ return L.createLocalTracks({audio:true,video:false})}
+function showStatus(){if(!room)return;const there=room.remoteParticipants.size>0;$('msg').hidden=!!video;
+ $('msg').textContent=there?'Connected. The agent’s video is off.':'Please wait for the agent. If the call dropped, they can come back in a few minutes.'}
+async function join(voice){$('go').disabled=$('voice').disabled=true;$('err').textContent='';let r;try{
+ const {token}=await api('token');tracks=await media(voice);
+ r=room=new L.Room({adaptiveStream:true,dynacast:true});
+ r.on('trackSubscribed',t=>{if(t.kind==='video'){video=t;t.attach($('them'))}else document.body.append(t.attach());if(room===r)showStatus()})
+ .on('trackUnsubscribed',t=>{t.detach().forEach(e=>e!==$('them')&&e.remove());if(t===video)video=null;if(room===r)showStatus()})
+ .on('participantConnected',showStatus).on('participantDisconnected',showStatus)
  .on('reconnecting',()=>$('note').textContent='Weak network, reconnecting…').on('reconnected',()=>$('note').textContent='')
- .on('disconnected',()=>room===r&&done('The call has ended'));
- await room.connect(location.origin.replace('http','ws'),token);await room.localParticipant.enableCameraAndMicrophone();if(over)return;
- room.localParticipant.getTrackPublication('camera').track.attach($('me'));$('join').hidden=true;$('call').hidden=false;room.startAudio();
- if(!room.remoteParticipants.size)$('msg').textContent='Waiting for the agent…';api('joined').catch(()=>{});
-}catch(e){if(over)return;const r=room;room=null;r&&r.disconnect();$('go').disabled=false;$('err').textContent=e.name==='NotAllowedError'?'Camera or microphone is blocked. Allow it in your browser settings, then try again.':e.message}};
+ .on('disconnected',why=>{if(room!==r)return;if(why===L.DisconnectReason.ROOM_DELETED)return done('The call has ended');
+  leave();$('note').textContent='';$('err').textContent=why===L.DisconnectReason.DUPLICATE_IDENTITY?'This call was opened on another device or tab.':'The connection was lost. Please join again.'});
+ await r.connect(location.origin.replace('http','ws'),token);for(const t of tracks)await r.localParticipant.publishTrack(t);if(room!==r)return;
+ const cam=tracks.find(t=>t.kind==='video');if(cam)cam.attach($('me'));$('me').hidden=$('cam').hidden=!cam;$('mic').textContent='Mute';
+ $('join').hidden=true;$('call').hidden=false;r.startAudio().catch(()=>{});showStatus();
+ if(!cam&&!voice){$('note').textContent='No camera was found, so you joined with voice only';setTimeout(()=>$('note').textContent='',6000)}
+}catch(e){if(over||r&&room!==r)return;if(e.ended)return done(e.message);leave();$('err').textContent=explain(e)}}
+$('go').onclick=()=>join(false);$('voice').onclick=()=>join(true);
 $('mic').onclick=async()=>{const on=room.localParticipant.isMicrophoneEnabled;await room.localParticipant.setMicrophoneEnabled(!on);$('mic').textContent=on?'Unmute':'Mute'};
-$('cam').onclick=async()=>{const f=face==='user'?'environment':'user';try{await room.localParticipant.getTrackPublication('camera').track.restartTrack({facingMode:f});face=f}catch{$('note').textContent='Could not switch the camera'}};
+$('cam').onclick=async()=>{const f=face==='user'?'environment':'user';try{await tracks.find(t=>t.kind==='video').restartTrack({facingMode:f});face=f}catch{$('note').textContent='Could not switch the camera'}};
 $('pick').onclick=()=>$('file').click();
 $('file').onchange=async()=>{const f=$('file').files[0];if(!f)return;$('note').textContent='Sending…';try{await api('upload',{body:f,headers:{'Content-Type':f.type||'application/octet-stream'}});$('note').textContent='Sent to the agent'}catch(e){$('note').textContent=e.message}$('file').value='';setTimeout(()=>$('note').textContent='',5000)};
 $('end').onclick=()=>done('Thank you for your time');

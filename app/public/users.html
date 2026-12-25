@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Users</title><link rel="stylesheet" href="/style.css"><body><header></header>
+<div class="wide"><form class="card" id="form"><h2>Add a user</h2><p>Use the agent's ViciBox user ID as the username, so reports match.</p>
+<label>Username<input id="name" autocomplete="off" autocapitalize="none" required></label>
+<label>Password (at least 10 characters)<input id="password" type="password" autocomplete="new-password" minlength="10" required></label>
+<label>Role<select id="role"><option value="agent">Agent: own calls only</option><option value="supervisor">Supervisor: all calls and users</option></select></label>
+<div class="row"><button>Add user</button></div><p id="msg" role="status"></p></form>
+<div class="card"><h2>Users</h2><p>The built-in admin is not listed. Its password is in the .env file on the server.</p><table id="list"></table></div></div>
+<script src="/common.js"></script><script>
+let names = [];
+const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'err' : ''; };
+const act = (label, fn) => { const b = document.createElement('button'); b.className = 'grey'; b.type = 'button'; b.textContent = label; b.onclick = fn; return b; };
+const change = async (data, done) => { try { show(await api('/api/users', data)); say(done); return true; } catch (e) { say(e.message, true); } };
+function show(users) { const t = $('list'); t.innerHTML = ''; names = users.map(u => u.name); row(t, ['Username', 'Role', 'Status', ''], 1);
+  for (const u of users) { const d = document.createElement('div'); d.className = 'row'; const other = u.role === 'agent' ? 'supervisor' : 'agent';
+    d.append(act('Set new password', () => { $('name').value = u.name; $('role').value = u.role; $('password').value = ''; $('password').focus(); say('Type the new password for ' + u.name + ' above, then press Add user.'); }),
+      act('Make ' + other, () => change({ name: u.name, role: other }, u.name + ' is now ' + other)),
+      act(u.disabled ? 'Enable' : 'Disable', () => change({ name: u.name, disabled: !u.disabled }, u.name + (u.disabled ? ' can log in again' : ' can no longer log in'))));
+    row(t, [u.name, u.role, u.disabled ? 'Disabled' : 'Active', d]); } }
+$('form').onsubmit = async e => { e.preventDefault(); const name = $('name').value.trim().toLowerCase(), old = names.includes(name);
+  if (old && !confirm(name + ' already exists. Change the password and role?')) return;
+  if (await change({ name, password: $('password').value, role: $('role').value }, old ? name + ' was updated' : name + ' was added')) $('form').reset(); };
+header('Users').then(() => api('/api/users')).then(show).catch(e => say(e.message, true));
+</script></body></html>

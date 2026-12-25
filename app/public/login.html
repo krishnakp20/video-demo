@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Log in</title><link rel="stylesheet" href="/style.css"><body>
+<form class="card login" id="form"><h1>Video call desk</h1>
+<label>Username<input id="user" autocomplete="username" autocapitalize="none" required autofocus></label>
+<label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+<div class="row"><button id="go">Log in</button></div><p class="err" id="err" role="alert"></p></form>
+<script src="/common.js"></script><script>
+$('form').onsubmit = async e => { e.preventDefault(); $('go').disabled = true; $('err').textContent = '';
+  try { await api('/login', { user: $('user').value, password: $('password').value }); location.reload(); } // same address, now logged in
+  catch (e) { $('err').textContent = e.message; $('go').disabled = false; } };
+</script></body></html>

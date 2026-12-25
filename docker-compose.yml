@@ -15,7 +15,10 @@ services:
     volumes: ["./livekit.yaml:/etc/livekit.yaml:ro"]
     restart: unless-stopped
   caddy:
-    image: caddy:2
+    # Caddy with the layer4 plugin, published by LiveKit, so the backup video route can share port 443
+    image: livekit/caddyl4:v2.11.3
     network_mode: host
+    command: run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment: { XDG_DATA_HOME: /data, XDG_CONFIG_HOME: /tmp }
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./caddy-data:/data"]
     restart: unless-stopped
