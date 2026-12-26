@@ -1,6 +1,7 @@
 services:
   app:
-    image: node:22-alpine
+    build: . # Node with FFmpeg, for merging recordings
+    init: true
     user: "1000:1000"
     network_mode: host
     working_dir: /app
@@ -8,11 +9,25 @@ services:
     env_file: .env
     volumes: ["./app:/app:ro", "./data:/data"]
     restart: unless-stopped
+  redis: # passes messages between livekit and egress; stores nothing on disk
+    image: redis:7.2-alpine
+    network_mode: host
+    command: redis-server --port 6390 --bind 127.0.0.1 --save "" --appendonly no
+    restart: unless-stopped
+  egress: # LiveKit's recording service
+    image: livekit/egress:v1.16.0
+    network_mode: host
+    env_file: egress.env
+    volumes: ["./data/raw:/out"]
+    depends_on: [redis, livekit]
+    stop_grace_period: 1m
+    restart: unless-stopped
   livekit:
     image: livekit/livekit-server:v1.14.1
     network_mode: host
     command: --config /etc/livekit.yaml
     volumes: ["./livekit.yaml:/etc/livekit.yaml:ro"]
+    depends_on: [redis]
     restart: unless-stopped
   caddy:
     # Caddy with the layer4 plugin, published by LiveKit, so the backup video route can share port 443

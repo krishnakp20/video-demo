@@ -1,5 +1,6 @@
 # Created by setup.sh on the server: passwords, keys, customer data and recordings
 .env
+egress.env
 livekit.yaml
 Caddyfile
 data/

@@ -16,12 +16,15 @@ const auth = require('./auth')({ file: path.join(DATA, 'users.json'), adminPassw
 let calls = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : {};
 const save = () => { fs.writeFileSync(DB + '.tmp', JSON.stringify(calls, null, 1)); fs.renameSync(DB + '.tmp', DB); };
 
+const newName = (kind, ext) => kind + '-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex') + '.' + ext;
+const rec = require('./recorder')({ lk, calls, save, raw: path.join(DATA, 'raw'), files: FILES, tmp: path.join(DATA, 'merge-tmp'), newName });
+
 function cleanup() { // delete recordings and uploads after KEEP_DAYS; the report row stays
   const limit = Date.now() - KEEP_DAYS * 864e5; let changed = false;
   for (const c of Object.values(calls)) if (c.files.length && c.created < limit) {
     fs.rmSync(path.join(FILES, c.id), { recursive: true, force: true }); c.files = []; changed = true;
   }
-  if (changed) try { save(); } catch (e) { console.error(e); }
+  try { if (changed) save(); rec.cleanup(limit); } catch (e) { console.error(e); }
 }
 cleanup(); setInterval(cleanup, 36e5);
 
@@ -38,7 +41,7 @@ function presence(c, who, sid, on) {
 function settle(c, now) { if (c.both) { c.talk = (c.talk || 0) + now - c.both; c.both = null; } }
 function finish(c, by) {
   if (c.ended) return;
-  const now = Date.now(); settle(c, now); c.online = {}; c.ended = now; c.endedBy = by; c.open = true; save(); closeRoom(c);
+  const now = Date.now(); settle(c, now); c.online = {}; c.ended = now; c.endedBy = by; c.open = true; c.rec = { state: 'waiting' }; save(); closeRoom(c);
 }
 // Removes everyone and makes old links and tokens useless. sweep() retries if LiveKit was not reachable.
 const closeRoom = c => lk.close(c.id).then(() => { c.open = false; save(); }).catch(e => console.error(e.message));
@@ -51,6 +54,7 @@ async function sweep() {
       const now = people.find(p => p.identity === who), was = c.online?.[who];
       if (now && now.sid !== was) presence(c, who, now.sid, true); else if (!now && was) presence(c, who, was, false);
     }
+    if (people) { const ok = await rec.check(c, people).catch(e => { console.error(e.message); return false; }); if (c.ended) continue; if (ok !== c.recOk) { c.recOk = ok; save(); } }
     const quiet = Date.now() - (c.agentSeen || c.created);
     if (!c.online?.agent && quiet > AGENT_AWAY) finish(c, 'agent away');
     else if (!c.both && Date.now() - c.created > LINK_HOURS * 36e5) finish(c, 'expired');
@@ -58,7 +62,7 @@ async function sweep() {
   } catch (e) { console.error(e); }
 }
 let sweeping = false;
-setInterval(() => { if (!sweeping) { sweeping = true; sweep().finally(() => sweeping = false); } }, +(env.SWEEP_SECONDS || 30) * 1000);
+setInterval(() => { rec.next(); if (!sweeping) { sweeping = true; sweep().finally(() => sweeping = false); } }, +(env.SWEEP_SECONDS || 10) * 1000);
 
 // Makes sure the room exists (LiveKit forgets rooms when it restarts), then returns a token for it
 async function admit(c, who, name) {
@@ -86,7 +90,7 @@ function store(req, c, kind, maxMB) {
   if (c.files.filter(f => f.kind === kind).length + busy >= MAX_FILES) return Promise.reject(fail(429, 'Too many files for this call'));
   if (kind === 'customer') { const d = fs.statfsSync(FILES);
     if (d.bavail * d.bsize < RESERVE) return Promise.reject(fail(507, 'The server is out of space. Please tell the agent.')); }
-  const name = kind + '-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex') + '.' + ext;
+  const name = newName(kind, ext);
   const dir = path.join(FILES, c.id), out = path.join(dir, name); fs.mkdirSync(dir, { recursive: true });
   let n = 0;
   const cap = new Transform({ transform(d, _, cb) { n += d.length; cb(n > maxMB * 1048576 ? fail(413, 'File is over ' + maxMB + ' MB') : null, d); } });
@@ -116,11 +120,11 @@ const PAGES = { '/agent': 'agent.html', '/reports': 'reports.html' };
 const body = async req => { const a = []; let n = 0; for await (const d of req) { n += d.length; if (n > 1e6) throw fail(413, 'Too large'); a.push(d); } return Buffer.concat(a); };
 // What the browser may see: no internal connection ids
 const view = c => ({ id: c.id, created: c.created, agent: c.agent, campaign: c.campaign, lead_id: c.lead_id, name: c.name, phone: c.phone, joined: c.joined, ended: c.ended,
-  endedBy: c.endedBy, files: c.files, live: !!c.both, agentOnline: !!c.online?.agent,
+  endedBy: c.endedBy, files: c.files, recording: c.ended ? c.rec?.state : c.recOk, partial: !!c.rec?.partial, live: !!c.both, agentOnline: !!c.online?.agent,
   // calls made before talk time was tracked only have start and end
   talk: c.user === undefined ? (c.joined && c.ended ? c.ended - c.joined : 0) : (c.talk || 0) + (c.both ? Date.now() - c.both : 0) });
 
-// Node's default limit is 5 minutes per request, too short for a long recording on a slow connection
+// Node's default limit is 5 minutes per request, too short for a customer's video on a slow connection
 http.createServer({ requestTimeout: 2 * 36e5 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer');
   try {
@@ -181,7 +185,7 @@ http.createServer({ requestTimeout: 2 * 36e5 }, async (req, res) => {
       open.forEach(o => finish(o, 'new call')); calls[id] = c; save();
       return send(res, 200, { id, url: ORIGIN + '/j/' + id, token });
     }
-    if (m = /^\/api\/calls\/([\w-]{22})(?:\/(end|recording|token))?$/.exec(p)) {
+    if (m = /^\/api\/calls\/([\w-]{22})(?:\/(end|token))?$/.exec(p)) {
       const c = calls[m[1]]; if (!c || !mine(c)) throw fail(404, 'Call not found');
       if (!m[2]) return send(res, 200, view(c));
       if (post && m[2] === 'end') { finish(c, me.name); return send(res, 200, view(c)); }
@@ -190,7 +194,6 @@ http.createServer({ requestTimeout: 2 * 36e5 }, async (req, res) => {
         if (c.ended) throw fail(410, 'This call has ended.');
         return send(res, 200, { id: c.id, url: ORIGIN + '/j/' + c.id, token: await admit(c, 'agent', me.name) });
       }
-      if (post) return send(res, 200, await store(req, c, 'recording', 2048));
     }
     if (m = /^\/files\/([\w-]{22})\/([\w.-]+)$/.exec(p)) {
       const c = calls[m[1]], f = c && mine(c) && c.files.find(x => x.name === m[2]); if (!f) throw fail(404, 'File not found');

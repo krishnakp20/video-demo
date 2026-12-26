@@ -13,12 +13,13 @@ function sum(k, t) { by = [k, t]; const g = new Map();
 $('bu').onclick = () => sum('agent', 'User'); $('bp').onclick = () => sum('campaign', 'Process');
 const cells = c => [new Date(c.created).toLocaleString('en-IN'), c.agent, c.campaign, c.lead_id, c.name, c.phone, status(c)];
 $('csv').onclick = () => { const e = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
-  const r = [['Started', 'User', 'Process', 'Lead ID', 'Customer', 'Mobile', 'Status', 'Seconds'], ...calls.map(c => [...cells(c), secs(c)])], a = document.createElement('a');
+  const r = [['Started', 'User', 'Process', 'Lead ID', 'Customer', 'Mobile', 'Status', 'Seconds', 'Recording'], ...calls.map(c => [...cells(c), secs(c), c.files.some(f => f.kind === 'recording') ? (c.partial ? 'Yes, may have gaps' : 'Yes') : { waiting: 'Being prepared', merging: 'Being prepared', failed: 'Failed' }[c.recording] || 'No'])], a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + r.map(x => x.map(e).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'video-calls-' + $('from').value + '-to-' + $('to').value + '.csv'; a.click(); };
 async function load() { try { const f = new Date($('from').value + 'T00:00'), t = new Date($('to').value + 'T00:00'); t.setDate(t.getDate() + 1);
   calls = await api('/api/calls?from=' + +f + '&to=' + +t); $('msg').textContent = calls.length + (calls.length === 1 ? ' call' : ' calls') + ' in this period'; sum(...by);
   const el = $('all'); el.innerHTML = ''; row(el, ['Started', 'User', 'Process', 'Lead ID', 'Customer', 'Mobile', 'Status', 'Talk time', 'Files'], 1);
-  for (const c of calls) { const d = document.createElement('div'); for (const x of c.files) { const a = document.createElement('a'); a.href = '/files/' + c.id + '/' + x.name; a.target = '_blank'; a.textContent = x.kind === 'recording' ? 'Recording' : 'Customer file'; d.append(a, document.createElement('br')); } row(el, [...cells(c), mm(secs(c)), d]); }
+  for (const c of calls) { const d = document.createElement('div'); for (const x of c.files) { const a = document.createElement('a'); a.href = '/files/' + c.id + '/' + x.name; a.target = '_blank'; a.textContent = x.kind === 'recording' ? 'Recording' : 'Customer file'; d.append(a, document.createElement('br')); }
+    const note = { waiting: 'Recording is being prepared', merging: 'Recording is being prepared', failed: 'Recording failed. Tell your administrator.' }[c.recording] || (c.partial ? 'The recording may have gaps' : ''); if (note) d.append(note); row(el, [...cells(c), mm(secs(c)), d]); }
 } catch (e) { $('msg').textContent = e.message; } }
 $('dates').onsubmit = e => { e.preventDefault(); load(); };
 const now = new Date(), start = new Date(); start.setDate(start.getDate() - 30); $('from').value = day(start); $('to').value = day(now); header('Video call reports').then(load);
